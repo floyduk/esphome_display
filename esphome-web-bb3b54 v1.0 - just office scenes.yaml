@@ -1,0 +1,282 @@
+esphome:
+  name: esphome-web-bb3b54
+  friendly_name: CYD HA Dashboard
+  on_boot:
+    priority: 20
+    then:
+      - light.turn_on:
+          id: backlight
+          brightness: 100%
+      - lvgl.resume
+      - lvgl.page.show: main_page
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+
+# OTA updates
+ota:
+- platform: esphome
+
+# WiFi
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+#globals:
+#  - id: btn_night_state
+#    type: int
+#    restore_value: no
+#    initial_value: '0x000000'
+
+# =========================
+# Display + Touch (CYD)
+# =========================
+
+output:
+  - platform: ledc
+    pin: GPIO27
+    id: backlight_pwm
+  - platform: ledc
+    pin: GPIO22  # replace with your red pin
+    id: led_red
+  - platform: ledc
+    pin: GPIO16  # green
+    id: led_green
+  - platform: ledc
+    pin: GPIO17  # blue
+    id: led_blue
+  
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+  - platform: rgb
+    name: "Office Scene LED"
+    red: led_red
+    green: led_green
+    blue: led_blue
+    restore_mode: ALWAYS_OFF
+    id: office_scene_led
+
+# SPI bus for TFT display and touch controller
+spi:
+  - id: spi_tft
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+
+# Defining the display type and properties
+display:
+  - platform: ili9xxx
+    id: my_display
+    model: ST7796
+    spi_id: spi_tft
+    dc_pin: GPIO2
+    cs_pin: GPIO15
+    dimensions:
+      width: 480
+      height: 320
+    data_rate: 80MHz
+    color_order: BGR
+    invert_colors: false
+    update_interval: never
+    auto_clear_enabled: false
+    show_test_card: false
+    transform:
+      swap_xy: true
+      mirror_y: false
+      mirror_x: false
+
+# Defining the touchscreen for later use
+touchscreen:
+  - platform: xpt2046
+    id: my_touch
+    display: my_display
+    spi_id: spi_tft
+    cs_pin: GPIO33
+    interrupt_pin: GPIO36
+    update_interval: 50ms
+    transform:
+      swap_xy: true
+      mirror_x: true
+      mirror_y: true
+    calibration:
+      x_min: 200
+      x_max: 3900
+      y_min: 200
+      y_max: 3900
+    on_release:
+      then:
+        - if:
+            condition: lvgl.is_paused
+            then:
+              - lvgl.resume:
+              - lvgl.widget.redraw:
+
+
+# =========================
+# Home Assistant linkages
+# =========================
+
+# Home Assistant input_select listener
+text_sensor:
+  - platform: homeassistant
+    id: ts_office_scene
+    entity_id: input_select.office_scene
+    on_value:
+      then:
+        - lambda: |-
+            std::string scene = x.c_str();
+
+            // Reset all buttons to default style
+            lv_obj_set_style_bg_color(id(btn_morning), lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_color(id(btn_day), lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_color(id(btn_evening), lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_color(id(btn_night), lv_color_hex(0x000000), 0);
+
+            // Highlight active scene
+            if (scene == "Morning") lv_obj_set_style_bg_color(id(btn_morning), lv_color_hex(0x005599), 0);
+            else if (scene == "Day") lv_obj_set_style_bg_color(id(btn_day), lv_color_hex(0x999900), 0);
+            else if (scene == "Evening") lv_obj_set_style_bg_color(id(btn_evening), lv_color_hex(0x992200), 0);
+            else if (scene == "Night") lv_obj_set_style_bg_color(id(btn_night), lv_color_hex(0x990099), 0);
+
+            // Refresh buttons
+            lv_obj_invalidate(id(btn_morning));
+            lv_obj_invalidate(id(btn_day));
+            lv_obj_invalidate(id(btn_evening));
+            lv_obj_invalidate(id(btn_night));
+
+        - light.turn_on:
+            id: office_scene_led
+            red: !lambda "return (x == \"Morning\") ? 0.5 : (x == \"Day\") ? 0.0 : (x == \"Evening\") ? 0.0 : 0.2;"
+            green: !lambda "return (x == \"Morning\") ? 0.5 : (x == \"Day\") ? 0.0 : (x == \"Evening\") ? 0.7 : 1.0;"
+            blue: !lambda "return (x == \"Morning\") ? 0.0 : (x == \"Day\") ? 0.5 : (x == \"Evening\") ? 1.0 : 0.0;"
+
+# =========================
+# LVGL UI
+# =========================
+
+lvgl:
+  buffer_size: 25%
+  theme:
+    button:
+      bg_color: 0x101010
+      bg_opa: COVER
+      border_color: 0x000000
+      border_width: 1
+      text_color: 0xFFFFFF
+      pressed:
+        bg_color: 0x202020
+
+  displays:
+    - my_display
+  touchscreens:
+    - my_touch
+
+  pages:
+    - id: main_page
+      pad_all: 0
+      widgets:
+        - obj:
+            width: 480
+            height: 320
+            layout:
+              type: grid
+              grid_columns: [fr(1), fr(1)]
+              grid_rows: [fr(1), fr(1)]
+            pad_all: 5px
+            outline_pad: 5px
+            widgets:
+
+              # Morning Button
+              - button:
+                  id: btn_morning
+                  grid_cell_column_pos: 0
+                  grid_cell_row_pos: 0
+                  grid_cell_x_align: STRETCH
+                  grid_cell_y_align: STRETCH
+                  widgets:
+                    - label:
+                        id: lbl_morning
+                        text: "Morning"
+                        align: center
+                  on_click:
+                    then:
+                      - homeassistant.service:
+                          service: script.activate_office_morning
+
+              # Day Button
+              - button:
+                  id: btn_day
+                  grid_cell_column_pos: 1
+                  grid_cell_row_pos: 0
+                  grid_cell_x_align: STRETCH
+                  grid_cell_y_align: STRETCH
+                  widgets:
+                    - label:
+                        id: lbl_day
+                        text: "Day"
+                        align: center
+                  on_click:
+                    then:
+                      - homeassistant.service:
+                          service: script.activate_office_daytime
+
+              # Evening Button
+              - button:
+                  id: btn_evening
+                  grid_cell_column_pos: 0
+                  grid_cell_row_pos: 1
+                  grid_cell_x_align: STRETCH
+                  grid_cell_y_align: STRETCH
+                  widgets:
+                    - label:
+                        id: lbl_evening
+                        text: "Evening"
+                        align: center
+                  on_click:
+                    then:
+                      - homeassistant.service:
+                          service: script.activate_office_evening
+
+              # Night Button
+              - button:
+                  id: btn_night
+                  grid_cell_column_pos: 1
+                  grid_cell_row_pos: 1
+                  grid_cell_x_align: STRETCH
+                  grid_cell_y_align: STRETCH
+                  widgets:
+                    - label:
+                        id: lbl_night
+                        text: "Night"
+                        align: center
+                  on_click:
+                    then:
+                      - homeassistant.service:
+                          service: script.activate_office_night
+#                      - binary_sensor.template.publish:
+#                          id: btn_night_pressed
+#                          state: ON
+#                      - delay: 500ms
+#                      - binary_sensor.template.publish:
+#                          id: btn_night_pressed
+#                          state: OFF
+
+# =========================
+# Template Sensors for button presses
+# =========================
+
+#binary_sensor:
+#  - platform: template
+#    id: btn_night_pressed
+#    name: "Night Button"
