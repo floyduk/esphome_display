@@ -263,7 +263,7 @@ text_sensor:
               lv_obj_set_style_border_width(id(btn_effect_3), 1, 0);
               lv_obj_set_style_border_color(id(btn_effect_3), lv_color_hex(0xa0a0a0), 0);
             }
-            else if (effect == "Labour 2") {
+            else if (effect == "Labour") {
               lv_obj_set_style_border_width(id(btn_effect_4), 1, 0);
               lv_obj_set_style_border_color(id(btn_effect_4), lv_color_hex(0xa0a0a0), 0);
             }
@@ -313,7 +313,7 @@ text_sensor:
               lv_obj_set_style_border_width(id(btn_effect_3), 0, 0);
               lv_obj_set_style_border_color(id(btn_effect_3), lv_color_hex(0x000000), 0);
             }
-            if (effect != "Labour 2") {
+            if (effect != "Labour") {
               lv_obj_set_style_border_width(id(btn_effect_4), 0, 0);
               lv_obj_set_style_border_color(id(btn_effect_4), lv_color_hex(0x000000), 0);
             }
@@ -560,7 +560,7 @@ lvgl:
                                     service: light.turn_on
                                     data:
                                       entity_id: light.office_nanoleaf_2
-                                      effect: "Labour 2"
+                                      effect: "Labour"
 
                   # Row 3: Effects 5-8
                         - button:
