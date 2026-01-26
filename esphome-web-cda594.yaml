@@ -3,87 +3,45 @@ esphome:
   friendly_name: 7 inch HA Dashboard
   min_version: 2025.11.0
   name_add_mac_suffix: false
+  platformio_options:
+    build_unflags: -Werror=all
+    board_build.flash_mode: dio
+    build_flags: "-DBOARD_HAS_PSRAM" # Added
+    board_build.esp-idf.memory_type: qio_opi #Added
+    board_upload.maximum_ram_size: 524288 #Added
+    board_build.flash_size: 8MB #Added
 
 # Device is a ESP32-S3-Touch-LCD-7
 # Details here: https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-7
+
+# ESP32-S3-Touch-LCD-7
+substitutions:
+  name: 7 inch HA Dashboard
+  dname: ${name}
+  uname: ${name}
+  tempscale: "°C"
 
 esp32:
   board: esp32-s3-devkitc-1
   variant: esp32s3
   flash_size: 8MB
-  cpu_frequency : 240MHz
   framework:
     type: esp-idf
     sdkconfig_options:
-      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
-      CONFIG_ESPTOOLPY_FLASHSIZE_8MB: "y"
-      CONFIG_FREERTOS_HZ: "1000"
-      CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240: y
-      CONFIG_ESPTOOLPY_FLASHMODE_QIO: y
-      CONFIG_ESPTOOLPY_FLASHFREQ_80M: y
-      CONFIG_SPIRAM_MODE_OCT: y
-      CONFIG_IDF_EXPERIMENTAL_FEATURES: y
-      CONFIG_SPIRAM_SPEED_80M: y
+      CONFIG_ESP32S3_DEFAULT_CPU_FREQ_240: y
+      CONFIG_ESP32S3_DATA_CACHE_64KB: y
       CONFIG_SPIRAM_FETCH_INSTRUCTIONS: y
       CONFIG_SPIRAM_RODATA: y
-      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: y
-      CONFIG_COMPILER_OPTIMIZATION_PERF: y
-    advanced:
-      loop_task_stack_size: 8704 #pr#10564
+      CONFIG_ESPTOOLPY_FLASHSIZE_8MB: y
 
-# Enable logging
-logger:
+ota:
+  platform: esphome
 
-# Enable Home Assistant API
 api:
 
-# Allow Over-The-Air updates
-ota:
-- platform: esphome
-
-wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
-
-# =========================
-# I2C Bus
-# =========================
-i2c:
-  sda: 8
-  scl: 9
-  frequency: 400kHz
-  scan: false
-  id: bus_a
-
-# =========================
-# Output for Backlight
-# =========================
-output:
-  - platform: ledc
-    pin: GPIO16
-    id: backlight_pwm
-    min_power: 0.08
-
-
-# =========================
-# Light for Backlight
-# =========================
-light:
-  - platform: monochromatic
-    id: display_backlight
-    output: backlight_pwm
-    name: "Backlight Brightness"
-    restore_mode: ALWAYS_ON
-
-switch:
-  - platform: gpio
-    name: "Backlight Switch"
-    id: sw_display_backlight
-    pin: 
-      ch422g: io_ex
-      number: 2
-    restore_mode: ALWAYS_ON
-    internal: False
+logger:
+  level: DEBUG
+  hardware_uart: UART0
 
 # Video memory
 psram:
@@ -93,12 +51,29 @@ psram:
 ch422g:
   - id: io_ex
 
-# =========================
-# Display (ILI9881C)
-# =========================
+# i2c connections
+i2c:
+  sda: 8
+  scl: 9
+  frequency: 400kHz
+  scan: true
+  id: bus_a
+
+# Touch screen
+touchscreen:
+  platform: gt911
+  address: 0x5D
+  id: my_touchscreen
+  update_interval: 16ms
+  interrupt_pin: 4
+  reset_pin:
+    ch422g: io_ex
+    number: 1
+
+# Display
 display:
   - platform: rpi_dpi_rgb
-    id: my_display
+    id: device_display
     update_interval: never
     auto_clear_enabled: false
     color_order: RGB
@@ -146,50 +121,704 @@ display:
         - 47        #g6
         - 21        #g7
 
-# =========================
-# Touchscreen (GT911)
-# =========================
-# Touch screen
-touchscreen:
-  platform: gt911
-  address: 0x5D
-  id: my_touch
-  interrupt_pin: 4
-  reset_pin:
-    ch422g: io_ex
-    number: 1
+# WiFi
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
 
+button:
+  - platform: restart
+    name: ${uname} restart
+  - platform: safe_mode
+    name: ${uname} restart safe
+    icon: mdi:restart-alert
 
-# =========================
-# Some basic text sensors
-# =========================
+binary_sensor:
+  - platform: status
+    name: ${uname} status
+  - platform: homeassistant
+    id: office_presence
+    entity_id: binary_sensor.0xc4d8c8fffe1e6598_occupancy # Office Presence
+    on_press:
+      then:
+        - switch.turn_on: 
+            id: display_backlight
+    on_release:
+      then:
+        - switch.turn_off: 
+            id: display_backlight
+
 text_sensor:
-  - platform: wifi_info
-    ssid:
-      name: "WiFi SSID"
-      id: id_wifi_ssid
-      entity_category: diagnostic
-      filters:
+  - platform: homeassistant
+    entity_id: sensor.time
+    id: ha_time
+    on_value:
+      - lvgl.label.update:
+          id: display_time
+          text: !lambda |-
+            return id(ha_time).state.c_str();
+  - platform: homeassistant
+    id: ts_office_scene
+    entity_id: input_select.office_scene
+    on_value:
+      then:
         - lambda: |-
-            std::string str = x;
-            if (str.length() > 32) {
-              return str.substr(0, 32);
-            }
-            return str;
+            std::string scene = x.c_str();
 
-    ip_address:
-      name: "IP Address"
-      id: id_ip_address
-      entity_category: diagnostic
-      filters:
+            // Reset all buttons to default style
+            lv_obj_set_style_bg_color(id(btn_morning), lv_color_hex(0x3a3344), 0);
+            lv_obj_set_style_bg_color(id(btn_day), lv_color_hex(0x3a3344), 0);
+            lv_obj_set_style_bg_color(id(btn_evening), lv_color_hex(0x3a3344), 0);
+            lv_obj_set_style_bg_color(id(btn_night), lv_color_hex(0x3a3344), 0);
+
+            // Highlight active scene
+            if (scene == "Morning") lv_obj_set_style_bg_color(id(btn_morning), lv_color_hex(0x003366), 0);
+            else if (scene == "Day") lv_obj_set_style_bg_color(id(btn_day), lv_color_hex(0x116600), 0);
+            else if (scene == "Evening") lv_obj_set_style_bg_color(id(btn_evening), lv_color_hex(0x661100), 0);
+            else if (scene == "Night") lv_obj_set_style_bg_color(id(btn_night), lv_color_hex(0x660066), 0);
+
+            // Refresh buttons
+            lv_obj_invalidate(id(btn_morning));
+            lv_obj_invalidate(id(btn_day));
+            lv_obj_invalidate(id(btn_evening));
+            lv_obj_invalidate(id(btn_night));
+  - platform: homeassistant
+    id: ts_nanoleaf_effect
+    entity_id: light.office_nanoleaf_2
+    attribute: effect
+    on_value:
+      then:
         - lambda: |-
-            std::string str = x;
-            if (str.length() > 15) {
-              return str.substr(0, 15);
-            }
-            return str;
+            std::string effect = x.c_str();
 
-    mac_address:
-      name: "MAC Address"
-      id: id_mac_address
-      entity_category: diagnostic
+            // Highlight active effect with thicker border and red color
+            if (effect == "Watermelon") {
+              lv_obj_set_style_border_width(id(btn_effect_1), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_1), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Brave") {
+              lv_obj_set_style_border_width(id(btn_effect_2), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_2), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Starlight") {
+              lv_obj_set_style_border_width(id(btn_effect_3), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_3), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Labour") {
+              lv_obj_set_style_border_width(id(btn_effect_4), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_4), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Rainbow") {
+              lv_obj_set_style_border_width(id(btn_effect_5), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_5), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Cotton Candy") {
+              lv_obj_set_style_border_width(id(btn_effect_6), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_6), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Date Night") {
+              lv_obj_set_style_border_width(id(btn_effect_7), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_7), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Sky") {
+              lv_obj_set_style_border_width(id(btn_effect_8), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_8), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Morning Sky") {
+              lv_obj_set_style_border_width(id(btn_effect_9), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_9), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Autumn Forest") {
+              lv_obj_set_style_border_width(id(btn_effect_10), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_10), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Cocoa Beach") {
+              lv_obj_set_style_border_width(id(btn_effect_11), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_11), lv_color_hex(0xa0a0a0), 0);
+            }
+            else if (effect == "Northern Lights") {
+              lv_obj_set_style_border_width(id(btn_effect_12), 1, 0);
+              lv_obj_set_style_border_color(id(btn_effect_12), lv_color_hex(0xa0a0a0), 0);
+            }
+
+            // Reset inactive buttons to default border width and color
+            if (effect != "Watermelon") {
+              lv_obj_set_style_border_width(id(btn_effect_1), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_1), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Brave") {
+              lv_obj_set_style_border_width(id(btn_effect_2), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_2), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Starlight") {
+              lv_obj_set_style_border_width(id(btn_effect_3), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_3), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Labour") {
+              lv_obj_set_style_border_width(id(btn_effect_4), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_4), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Rainbow") {
+              lv_obj_set_style_border_width(id(btn_effect_5), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_5), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Cotton Candy") {
+              lv_obj_set_style_border_width(id(btn_effect_6), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_6), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Date Night") {
+              lv_obj_set_style_border_width(id(btn_effect_7), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_7), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Sky") {
+              lv_obj_set_style_border_width(id(btn_effect_8), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_8), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Morning Sky") {
+              lv_obj_set_style_border_width(id(btn_effect_9), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_9), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Autumn Forest") {
+              lv_obj_set_style_border_width(id(btn_effect_10), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_10), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Cocoa Beach") {
+              lv_obj_set_style_border_width(id(btn_effect_11), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_11), lv_color_hex(0x000000), 0);
+            }
+            if (effect != "Northern Lights") {
+              lv_obj_set_style_border_width(id(btn_effect_12), 0, 0);
+              lv_obj_set_style_border_color(id(btn_effect_12), lv_color_hex(0x000000), 0);
+            }
+
+sensor:
+  - platform: wifi_signal
+    name:  Wifi signal
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: homeassistant
+    entity_id: sensor.airgradient_office_office_temperature
+    id: ha_outdoor_temperature
+  - platform: homeassistant
+    entity_id: sensor.airgradient_office_office_humidity
+    id: ha_outdoor_humidity
+
+# Backlight
+# output:
+#   - platform: ledc
+#     pin: GPIO16
+#     id: backlight
+
+# light:
+#   - platform: monochromatic
+#     output: backlight
+#     name: ${uname} backlight
+#     restore_mode: ALWAYS_ON
+
+switch:
+  - platform: template
+    name: ${uname} antiburn
+    icon: mdi:television-shimmer
+    optimistic: true
+    entity_category: "config"
+    turn_on_action:
+      - logger.log: "Starting Antiburn"
+      - if:
+          condition: lvgl.is_paused
+          then:
+            - lvgl.resume:
+            - lvgl.widget.redraw:
+      - lvgl.pause:
+          show_snow: true
+    turn_off_action:
+      - logger.log: "Stopping Antiburn"
+      - if:
+          condition: lvgl.is_paused
+          then:
+            - lvgl.resume:
+            - lvgl.widget.redraw:
+
+  - platform: gpio
+    name: "Backlight Switch"
+    id: display_backlight
+    pin: 
+      ch422g: io_ex
+      number: 2
+    restore_mode: ALWAYS_ON
+    internal: false
+
+#fonts and styles for display
+font:
+  - file:
+      type: gfonts
+      family: IBM+Plex+Mono
+      weight: 700
+    id: clock_font
+    size: 260
+    bpp: 4
+
+  - file:
+      type: gfonts
+      family: IBM+Plex+Mono
+      weight: 700
+    id: info_font
+    size: 85
+    bpp: 4
+
+  - file:
+      type: gfonts
+      family: IBM+Plex+Mono
+      weight: 700
+    id: small_info_font
+    size: 70
+    bpp: 4
+
+color:
+  - id: color_watermelon
+    hex: '005522'  # Green
+  - id: color_brave
+    hex: '330066'  # Purple
+  - id: color_starlight
+    hex: '000033'  # Dark Blue
+  - id: color_labour
+    hex: '440000'  # Red
+  - id: color_rainbow
+    hex: '333300'  # Yellow
+  - id: color_cotton_candy
+    hex: '663333'  # Dark pink
+  - id: color_date_night
+    hex: '330000'  # Dark Red
+  - id: color_sky
+    hex: '333366'  # Deep Sky Blue
+  - id: color_morning_sky
+    hex: '554400'  # Dark Orange
+  - id: color_autumn_forest
+    hex: '332200'  # Dark Orange
+  - id: color_cocoa_beach
+    hex: '002233'  # Cyan
+  - id: color_northern_lights
+    hex: '005522'  # Green
+  - id: black
+    hex: '000000'
+  - id: white
+    hex: 'FFFFFF'
+  - id: button_background
+    hex: '3a3344'
+
+image:
+  - file: mdi:weather-sunset-up
+    id: morning_icon
+    type: grayscale
+    transparency: alpha_channel
+    resize: 100x100
+  - file: mdi:weather-sunny
+    id: day_icon
+    type: grayscale
+    transparency: alpha_channel
+    resize: 100x100
+  - file: mdi:weather-sunset-down
+    id: evening_icon
+    type: grayscale
+    transparency: alpha_channel
+    resize: 100x100
+  - file: mdi:weather-night
+    id: night_icon
+    type: grayscale
+    transparency: alpha_channel
+    resize: 90x90
+
+#actual weather clock layout
+lvgl:
+  theme:
+    button:
+      bg_color: button_background
+      bg_opa: COVER
+      border_color: black
+      border_width: 0
+      shadow_opa: 0
+      shadow_color: black
+      text_color: white
+      pressed:
+        bg_color: 0x909090
+  style_definitions:
+    - id: clock_style
+      text_font: clock_font
+      text_color: 0xDDDDDD
+    - id: outdoor_style
+      text_font: info_font
+      text_color: 0x008001
+    - id: small_outdoor_style
+      text_font: small_info_font
+      text_color: 0x008001
+      translate_y: -4
+      opa: 0.8
+    - id: indoor_style
+      text_font: info_font
+      text_color: 0xBDB76B
+    - id: small_indoor_style
+      text_font: small_info_font
+      text_color: 0xBDB76B
+      translate_y: -4
+      opa: 0.8
+    - id: high_style
+      text_font: info_font
+      text_color: 0xFE0000
+    - id: small_high_style
+      text_font: small_info_font
+      text_color: 0xFE0000
+      translate_y: -4
+      opa: 0.8
+    - id: low_style
+      text_font: info_font
+      text_color: 0x1F90FF
+    - id: small_low_style
+      text_font: small_info_font
+      text_color: 0x1F90FF
+      translate_y: -4
+      opa: 0.8
+  pages:
+    - id: main_page
+      width: 100%
+      pad_all: 0
+      border_color: black
+      border_width: 0
+      bg_color: Black
+      widgets:
+        # Clock
+        - label:
+            text: "--:--"
+            id: display_time
+            styles: clock_style
+            align: top_mid
+            x: 0
+            y: -40
+            text_align: center
+        # Tileview for swiping between scenes and effects
+        - tileview:
+            tiles:
+              - id: office_scenes_tile
+                row: 0
+                column: 0
+                dir: RIGHT
+                widgets:
+                  # Tile 0: Office Scene Buttons
+                  - obj:
+                      width: 800
+                      height: 480
+                      radius: 0
+                      bg_color: black
+                      border_color: black
+                      border_width: 0
+                      layout:
+                        type: grid
+                        grid_columns: [fr(1), fr(1)]
+                        grid_rows: [fr(20), fr(20), fr(1)]
+                      pad_all: 3px
+                      outline_pad: 0px
+                      widgets:
+                        # Row 1: Office Scenes
+                        # Morning Button
+                        - button:
+                            id: btn_morning
+                            grid_cell_column_pos: 0
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            widgets:
+                              - image:
+                                  src: morning_icon
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: script.activate_office_morning
+
+                        # Day Button
+                        - button:
+                            id: btn_day
+                            grid_cell_column_pos: 1
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            widgets:
+                              - image:
+                                  src: day_icon
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: script.activate_office_daytime
+
+                        # Evening Button
+                        - button:
+                            id: btn_evening
+                            grid_cell_column_pos: 0
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            widgets:
+                              - image:
+                                  src: evening_icon
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: script.activate_office_evening
+
+                        # Night Button
+                        - button:
+                            id: btn_night
+                            grid_cell_column_pos: 1
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            widgets:
+                              - image:
+                                  src: night_icon
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: script.activate_office_night
+
+              # Tile 1: Nanoleaf Effect Buttons
+              - id: nanoleaf_buttons_tile
+                row: 0
+                column: 1
+                dir: LEFT
+                widgets:
+                  - obj:
+                      width: 800
+                      height: 480
+                      radius: 0
+                      bg_color: black
+                      border_color: black
+                      border_width: 0
+                      layout:
+                        type: grid
+                        grid_columns: [fr(1), fr(1), fr(1), fr(1)]
+                        grid_rows: [fr(13), fr(13), fr(13), fr(1)]
+                      pad_all: 3px
+                      outline_pad: 0px
+                      widgets:
+                        # Row 1: Effects 1-4
+                        - button:
+                            id: btn_effect_1
+                            grid_cell_column_pos: 0
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_watermelon
+                            widgets:
+                              - label:
+                                  text: "Watermelon"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Watermelon"
+                        - button:
+                            id: btn_effect_2
+                            grid_cell_column_pos: 1
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_brave
+                            widgets:
+                              - label:
+                                  text: "Brave"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Brave"
+                        - button:
+                            id: btn_effect_3
+                            grid_cell_column_pos: 2
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_starlight
+                            widgets:
+                              - label:
+                                  text: "Starlight"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Starlight"
+                        - button:
+                            id: btn_effect_4
+                            grid_cell_column_pos: 3
+                            grid_cell_row_pos: 0
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_labour
+                            widgets:
+                              - label:
+                                  text: "Labour"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Labour"
+
+                  # Row 3: Effects 5-8
+                        - button:
+                            id: btn_effect_5
+                            grid_cell_column_pos: 0
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_rainbow
+                            widgets:
+                              - label:
+                                  text: "Rainbow"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Rainbow"
+                        - button:
+                            id: btn_effect_6
+                            grid_cell_column_pos: 1
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_cotton_candy
+                            widgets:
+                              - label:
+                                  text: "Cotton Candy"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Cotton Candy"
+                        - button:
+                            id: btn_effect_7
+                            grid_cell_column_pos: 2
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_date_night
+                            widgets:
+                              - label:
+                                  text: "Date Night"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Date Night"
+                        - button:
+                            id: btn_effect_8
+                            grid_cell_column_pos: 3
+                            grid_cell_row_pos: 1
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_sky
+                            widgets:
+                              - label:
+                                  text: "Sky"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Sky"
+
+                  # Row 4: Effects 9-12
+                        - button:
+                            id: btn_effect_9
+                            grid_cell_column_pos: 0
+                            grid_cell_row_pos: 2
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_morning_sky
+                            widgets:
+                              - label:
+                                  text: "Morning Sky"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Morning Sky"
+                        - button:
+                            id: btn_effect_10
+                            grid_cell_column_pos: 1
+                            grid_cell_row_pos: 2
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_autumn_forest
+                            widgets:
+                              - label:
+                                  text: "Autumn"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Autumn Forest"
+                        - button:
+                            id: btn_effect_11
+                            grid_cell_column_pos: 2
+                            grid_cell_row_pos: 2
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_cocoa_beach
+                            widgets:
+                              - label:
+                                  text: "Cocoa Beach"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Cocoa Beach"
+                        - button:
+                            id: btn_effect_12
+                            grid_cell_column_pos: 3
+                            grid_cell_row_pos: 2
+                            grid_cell_x_align: STRETCH
+                            grid_cell_y_align: STRETCH
+                            bg_color: color_northern_lights
+                            widgets:
+                              - label:
+                                  text: "N. Lights"
+                                  align: center
+                            on_click:
+                              then:
+                                - homeassistant.service:
+                                    service: light.turn_on
+                                    data:
+                                      entity_id: light.office_nanoleaf_2
+                                      effect: "Northern Lights"
